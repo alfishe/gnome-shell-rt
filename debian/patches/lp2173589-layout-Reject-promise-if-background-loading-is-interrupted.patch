@@ -1,0 +1,75 @@
+From: =?utf-8?q?Florian_M=C3=BCllner?= <fmuellner@gnome.org>
+Date: Tue, 10 Feb 2026 15:30:46 +0100
+Subject: layout: Reject promise if background loading is interrupted
+
+Currently if a background manager is destroyed while we are waiting
+for the background to load, the corresponding promise never resolves.
+
+To prevent this from happening (and the startup animation getting
+stuck as a result), guard the loading operation with a cancellable
+and reject the promise when it is cancelled.
+
+Closes: https://gitlab.gnome.org/GNOME/gnome-shell/-/issues/9018
+Origin: upstream, https://gitlab.gnome.org/GNOME/gnome-shell/-/commit/ac5f521c656d4f88e1b62c2e7e1d610850515ca9
+Part-of: <https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4070>
+Bug-Ubuntu: https://bugs.launchpad.net/bugs/2173589
+---
+ js/ui/layout.js | 27 ++++++++++++++++++++-------
+ 1 file changed, 20 insertions(+), 7 deletions(-)
+
+diff --git a/js/ui/layout.js b/js/ui/layout.js
+index b186d6d..e1f02b4 100644
+--- a/js/ui/layout.js
++++ b/js/ui/layout.js
+@@ -520,16 +520,25 @@ export const LayoutManager = GObject.registerClass({
+         }
+     }
+ 
+-    _waitLoaded(bgManager) {
+-        return new Promise(resolve => {
+-            const id = bgManager.connect('loaded', () => {
+-                bgManager.disconnect(id);
+-                resolve();
+-            });
++    _waitLoaded(bgManager, cancellable) {
++        const {promise, resolve, reject} = Promise.withResolvers();
++        const cancelId = cancellable.connect(() => {
++            reject(new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED,
++                'Background loading was cancelled'));
++        });
++        const loadedId = bgManager.connect('loaded', () => {
++            bgManager.disconnect(loadedId);
++            cancellable.disconnect(cancelId);
++            resolve();
+         });
++
++        return promise;
+     }
+ 
+     _updateBackgrounds() {
++        this._bgLoadCancellable?.cancel();
++        this._bgLoadCancellable = null;
++
+         for (let i = 0; i < this._bgManagers.length; i++)
+             this._bgManagers[i].destroy();
+ 
+@@ -538,6 +547,9 @@ export const LayoutManager = GObject.registerClass({
+         if (Main.sessionMode.isGreeter)
+             return Promise.resolve();
+ 
++        const cancellable = new Gio.Cancellable();
++        this._bgLoadCancellable = cancellable;
++
+         for (let i = 0; i < this.monitors.length; i++) {
+             let bgManager = this._createBackgroundManager(i);
+             this._bgManagers.push(bgManager);
+@@ -546,7 +558,8 @@ export const LayoutManager = GObject.registerClass({
+                 bgManager.backgroundActor.hide();
+         }
+ 
+-        return Promise.all(this._bgManagers.map(this._waitLoaded));
++        return Promise.all(
++            this._bgManagers.map(mgr => this._waitLoaded(mgr, cancellable)));
+     }
+ 
+     _updateKeyboardBox() {

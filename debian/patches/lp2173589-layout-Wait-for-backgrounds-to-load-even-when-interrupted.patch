@@ -1,0 +1,53 @@
+From: =?utf-8?q?Florian_M=C3=BCllner?= <fmuellner@gnome.org>
+Date: Thu, 12 Feb 2026 13:50:47 +0100
+Subject: layout: Wait for backgrounds to load, even when interrupted
+
+We no longer get stuck when a background manager is destroyed during
+the startup animation, but we now resolve before the new backgrounds
+have been loaded.
+
+Address this by keeping the returned promise around until it is fulfilled,
+and only resolve it after backgrounds were loaded successfully.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4070>
+Origin: upstream, https://gitlab.gnome.org/GNOME/gnome-shell/-/commit/0575c6b5745ad84890409a82930705efec71d2d8
+Bug-Ubuntu: https://bugs.launchpad.net/bugs/2173589
+---
+ js/ui/layout.js | 17 ++++++++++++++---
+ 1 file changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/js/ui/layout.js b/js/ui/layout.js
+index e1f02b4..e4d1fd1 100644
+--- a/js/ui/layout.js
++++ b/js/ui/layout.js
+@@ -535,7 +535,7 @@ export const LayoutManager = GObject.registerClass({
+         return promise;
+     }
+ 
+-    _updateBackgrounds() {
++    async _updateBackgrounds() {
+         this._bgLoadCancellable?.cancel();
+         this._bgLoadCancellable = null;
+ 
+@@ -558,8 +558,19 @@ export const LayoutManager = GObject.registerClass({
+                 bgManager.backgroundActor.hide();
+         }
+ 
+-        return Promise.all(
+-            this._bgManagers.map(mgr => this._waitLoaded(mgr, cancellable)));
++        if (!this._updateBackgroundsResolvers)
++            this._updateBackgroundsResolvers = Promise.withResolvers();
++
++        const {promise, resolve} = this._updateBackgroundsResolvers;
++        try {
++            await Promise.all(
++                this._bgManagers.map(mgr => this._waitLoaded(mgr, cancellable)));
++
++            delete this._updateBackgroundsResolvers;
++            resolve();
++        } catch {}
++
++        return promise;
+     }
+ 
+     _updateKeyboardBox() {

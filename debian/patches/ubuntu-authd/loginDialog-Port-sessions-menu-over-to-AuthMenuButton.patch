@@ -1,0 +1,209 @@
+From: Ray Strode <rstrode@redhat.com>
+Date: Tue, 6 Feb 2024 11:11:32 -0500
+Subject: loginDialog: Port sessions menu over to AuthMenuButton
+
+Now that AuthMenuButton exists, we should use it.
+
+This commit changes the session menu over to use the new
+control.
+---
+ .../gnome-shell-sass/widgets/_login-lock.scss      | 27 +++++++++
+ js/gdm/loginDialog.js                              | 68 +++++++++++++++-------
+ 2 files changed, 73 insertions(+), 22 deletions(-)
+
+diff --git a/data/theme/gnome-shell-sass/widgets/_login-lock.scss b/data/theme/gnome-shell-sass/widgets/_login-lock.scss
+index 4dc9aec..1d8845b 100644
+--- a/data/theme/gnome-shell-sass/widgets/_login-lock.scss
++++ b/data/theme/gnome-shell-sass/widgets/_login-lock.scss
+@@ -31,6 +31,7 @@ $_gdm_dialog_width: 25em;
+ 
+   &.cancel-button,
+   &.switch-user-button,
++  &.login-dialog-auth-menu-button,
+   &.login-dialog-session-list-button {
+     @extend .icon-button;
+     @extend %system_button;
+@@ -41,6 +42,25 @@ $_gdm_dialog_width: 25em;
+   }
+ }
+ 
++.login-dialog-auth-menu-button-title {
++  @include fontsize($base_font_size - 1);
++  color: darken($_gdm_fg,40%);
++  font-weight: bold;
++  padding-top: $base_padding;
++  padding-bottom: $base_padding * 2;
++  padding-left: $base_padding * 2;
++  padding-right: $base_padding * 2;
++}
++
++.login-dialog-auth-menu-button-popup-menu-box {
++  padding: $base_padding * 3;
++}
++
++.login-dialog-auth-menu-button-item {
++  padding-left: $base_padding * 2;
++  padding-right: $base_padding * 2;
++}
++
+ .login-dialog-button-box {
+   spacing: $base_padding * 2;
+ }
+@@ -64,6 +84,13 @@ $_gdm_dialog_width: 25em;
+   }
+ }
+ 
++.login-dialog-menu-button-box {
++  spacing: $base_padding * 2;
++  padding-left: $base_padding * 2;
++  padding-right: $base_padding * 2;
++  padding-bottom: $base_padding * 2;
++}
++
+ .login-dialog-logo-bin {
+   margin: 3em 0;
+ }
+diff --git a/js/gdm/loginDialog.js b/js/gdm/loginDialog.js
+index 5e8121f..a0d025a 100644
+--- a/js/gdm/loginDialog.js
++++ b/js/gdm/loginDialog.js
+@@ -28,9 +28,9 @@ import Pango from 'gi://Pango';
+ import Shell from 'gi://Shell';
+ import St from 'gi://St';
+ 
++import * as AuthMenuButton from './authMenuButton.js';
+ import * as AuthPrompt from './authPrompt.js';
+ import * as Batch from './batch.js';
+-import * as BoxPointer from '../ui/boxpointer.js';
+ import * as CtrlAltTab from '../ui/ctrlAltTab.js';
+ import * as GdmUtil from './util.js';
+ import * as Layout from '../ui/layout.js';
+@@ -39,7 +39,6 @@ import * as Main from '../ui/main.js';
+ import * as MessageTray from '../ui/messageTray.js';
+ import * as ModalDialog from '../ui/modalDialog.js';
+ import * as Params from '../misc/params.js';
+-import * as PopupMenu from '../ui/popupMenu.js';
+ import * as Realmd from './realmd.js';
+ import * as UserWidget from '../ui/userWidget.js';
+ 
+@@ -577,14 +576,10 @@ export const LoginDialog = GObject.registerClass({
+         bannerBox.add_child(this._bannerLabel);
+         this._updateBanner();
+ 
+-        this._sessionMenuButton = new SessionMenuButton();
+-        this._sessionMenuButton.connect('session-activated',
+-            (list, sessionId) => {
+-                this._greeter.call_select_session_sync(sessionId, null);
+-            });
+-        this._sessionMenuButton.opacity = 0;
+-        this._sessionMenuButton.show();
+-        this.add_child(this._sessionMenuButton);
++        this._menuButtonBox = new St.BoxLayout({style_class: 'login-dialog-menu-button-box'});
++        this.add_child(this._menuButtonBox);
++
++        this._createSessionMenuButton();
+ 
+         this._logoBin = new St.Widget({
+             style_class: 'login-dialog-logo-bin',
+@@ -617,6 +612,35 @@ export const LoginDialog = GObject.registerClass({
+             this._updateDisableUserList.bind(this), this);
+     }
+ 
++    _createSessionMenuButton() {
++        this._sessionMenuButton = new AuthMenuButton.AuthMenuButton({
++            title: _('Session'),
++            iconName: 'emblem-system-symbolic',
++        });
++
++        let ids = Gdm.get_session_ids();
++        ids.sort();
++
++        for (const id of ids) {
++            let [sessionName, sessionDescription_] = Gdm.get_session_name_and_description(id);
++
++            this._sessionMenuButton.addItem({name: sessionName, id});
++        }
++
++        if (ids.length <= 1) {
++            this._sessionMenuButton.hide();
++            return;
++        }
++
++        this._sessionMenuButton.connect('active-item-changed', () => {
++            const session = this._sessionMenuButton.getActiveItem();
++
++            if (session)
++                this._greeter.call_select_session_sync(session.id, null);
++        });
++        this._menuButtonBox.add_child(this._sessionMenuButton);
++    }
++
+     _getBannerAllocation(dialogBox) {
+         let actorBox = new Clutter.ActorBox();
+ 
+@@ -645,17 +669,17 @@ export const LoginDialog = GObject.registerClass({
+         return actorBox;
+     }
+ 
+-    _getSessionMenuButtonAllocation(dialogBox) {
++    _getMenuButtonAllocation(dialogBox) {
+         let actorBox = new Clutter.ActorBox();
+ 
+-        let [, , natWidth, natHeight] = this._sessionMenuButton.get_preferred_size();
++        let [, , natWidth, natHeight] = this._menuButtonBox.get_preferred_size();
+ 
+         if (this.get_text_direction() === Clutter.TextDirection.RTL)
+             actorBox.x1 = dialogBox.x1 + natWidth;
+         else
+-            actorBox.x1 = dialogBox.x2 - (natWidth * 2);
++            actorBox.x1 = dialogBox.x2 - natWidth;
+ 
+-        actorBox.y1 = dialogBox.y2 - (natHeight * 2);
++        actorBox.y1 = dialogBox.y2 - natHeight;
+         actorBox.x2 = actorBox.x1 + natWidth;
+         actorBox.y2 = actorBox.y1 + natHeight;
+ 
+@@ -718,9 +742,10 @@ export const LoginDialog = GObject.registerClass({
+             logoHeight = logoAllocation.y2 - logoAllocation.y1;
+         }
+ 
+-        let sessionMenuButtonAllocation = null;
+-        if (this._sessionMenuButton.visible)
+-            sessionMenuButtonAllocation = this._getSessionMenuButtonAllocation(dialogBox);
++        let menuButtonBoxAllocation = null;
++        if (this._menuButtonBox.visible)
++            menuButtonBoxAllocation = this._getMenuButtonAllocation(dialogBox);
++
+ 
+         // Then figure out if we're overly constrained and need to
+         // try a different layout, or if we have what extra space we
+@@ -821,8 +846,8 @@ export const LoginDialog = GObject.registerClass({
+         if (logoAllocation)
+             this._logoBin.allocate(logoAllocation);
+ 
+-        if (sessionMenuButtonAllocation)
+-            this._sessionMenuButton.allocate(sessionMenuButtonAllocation);
++        if (menuButtonBoxAllocation)
++            this._menuButtonBox.allocate(menuButtonBoxAllocation);
+     }
+ 
+     _ensureUserListLoaded() {
+@@ -971,7 +996,7 @@ export const LoginDialog = GObject.registerClass({
+     }
+ 
+     _onDefaultSessionChanged(client, sessionId) {
+-        this._sessionMenuButton.setActiveSession(sessionId);
++        this._sessionMenuButton.setActiveItem({id: sessionId});
+     }
+ 
+     _shouldShowSessionMenuButton() {
+@@ -1351,8 +1376,7 @@ export const LoginDialog = GObject.registerClass({
+         this._ensureUserListLoaded();
+         this._authPrompt.hide();
+         this._hideBannerView();
+-        this._sessionMenuButton.close();
+-        this._sessionMenuButton.hide();
++        this._sessionMenuButton.updateSensitivity(false);
+         this._setUserListExpanded(true);
+         this._notListedButton.show();
+         this._userList.grab_key_focus();

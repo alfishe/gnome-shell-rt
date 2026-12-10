@@ -1,0 +1,51 @@
+From: Alessandro Bono <alessandro.bono369@gmail.com>
+Date: Wed, 30 Sep 2026 12:11:50 +0200
+Subject: layout: Adapt background loading fix for GNOME 46 GJS
+
+The backported background-loading fix (MR !4070) uses
+Promise.withResolvers(), which requires a newer SpiderMonkey than
+the GJS shipped with GNOME 46, and would fail at runtime with
+"Promise.withResolvers is not a function".
+
+Replace both uses with an equivalent constructed via the classic
+new Promise() executor, capturing the resolve/reject handlers. This
+preserves the exact behaviour of the backported commits while keeping
+them applied verbatim.
+
+Origin: other, compatibility adaptation of https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4070
+Bug-Ubuntu: https://bugs.launchpad.net/bugs/2173589
+---
+ js/ui/layout.js | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/js/ui/layout.js b/js/ui/layout.js
+index e4d1fd1..ff57a48 100644
+--- a/js/ui/layout.js
++++ b/js/ui/layout.js
+@@ -521,7 +521,11 @@ export const LayoutManager = GObject.registerClass({
+     }
+ 
+     _waitLoaded(bgManager, cancellable) {
+-        const {promise, resolve, reject} = Promise.withResolvers();
++        let resolve, reject;
++        const promise = new Promise((res, rej) => {
++            resolve = res;
++            reject = rej;
++        });
+         const cancelId = cancellable.connect(() => {
+             reject(new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED,
+                 'Background loading was cancelled'));
+@@ -558,8 +562,11 @@ export const LayoutManager = GObject.registerClass({
+                 bgManager.backgroundActor.hide();
+         }
+ 
+-        if (!this._updateBackgroundsResolvers)
+-            this._updateBackgroundsResolvers = Promise.withResolvers();
++        if (!this._updateBackgroundsResolvers) {
++            let resolve;
++            const promise = new Promise(res => (resolve = res));
++            this._updateBackgroundsResolvers = {promise, resolve};
++        }
+ 
+         const {promise, resolve} = this._updateBackgroundsResolvers;
+         try {

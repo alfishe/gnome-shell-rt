@@ -1,0 +1,89 @@
+From: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Date: Wed, 20 Jun 2018 19:22:06 +0200
+Subject: Don't allow ubuntu mode extension to update
+
+Ensure that no update is proposed or loaded if sideloaded (always
+prefer system version) on the ubuntu session.
+We want to ensure that the default code running is going through
+our QA and security team process than being loaded from a 3rd
+party website.
+Also, that will enable us to upload newer versions on GNOME
+extension website while still letting older ubuntu release versions
+running expected extension version.
+Origin: ubuntu
+Forwarded: https://bugzilla.gnome.org/show_bug.cgi?id=789852
+---
+ js/ui/extensionDownloader.js | 11 +++++++++++
+ js/ui/extensionSystem.js     |  9 +++++++++
+ 2 files changed, 20 insertions(+)
+
+diff --git a/js/ui/extensionDownloader.js b/js/ui/extensionDownloader.js
+index 0366c5d..d3cfc86 100644
+--- a/js/ui/extensionDownloader.js
++++ b/js/ui/extensionDownloader.js
+@@ -7,6 +7,7 @@ import GObject from 'gi://GObject';
+ import Soup from 'gi://Soup';
+ 
+ import * as Config from '../misc/config.js';
++import * as Desktop from '../misc/desktop.js';
+ import * as Dialog from './dialog.js';
+ import * as ExtensionUtils from '../misc/extensionUtils.js';
+ import * as FileUtils from '../misc/fileUtils.js';
+@@ -44,6 +45,13 @@ export async function installExtension(uuid, invocation) {
+         shell_version: Config.PACKAGE_VERSION,
+     };
+ 
++    if (Desktop.is('ubuntu') && Main.extensionManager.isModeExtension(uuid)) {
++        const msg = _("This is an extension enabled by your current mode, you can’t install manually any update in that session.");
++        Main.notifyError(_("Can't install “%s”:").format(uuid), msg);
++        invocation.return_dbus_error('org.gnome.Shell.ExtensionError', msg);
++        return;
++    }
++
+     const message = Soup.Message.new_from_encoded_form('GET',
+         REPOSITORY_URL_INFO,
+         Soup.form_encode_hash(params));
+@@ -204,6 +212,9 @@ export async function checkForUpdates() {
+             return;
+         if (extension.hasUpdate)
+             return;
++        // don't updates out of repository mode extension
++        if (Desktop.is('ubuntu') && Main.extensionManager.isModeExtension(uuid))
++            return;
+         metadatas[uuid] = {
+             version: extension.metadata.version,
+         };
+diff --git a/js/ui/extensionSystem.js b/js/ui/extensionSystem.js
+index 8e4af6f..d384a85 100644
+--- a/js/ui/extensionSystem.js
++++ b/js/ui/extensionSystem.js
+@@ -8,6 +8,7 @@ import Shell from 'gi://Shell';
+ import * as Signals from '../misc/signals.js';
+ 
+ import * as Config from '../misc/config.js';
++import * as Desktop from '../misc/desktop.js';
+ import * as ExtensionDownloader from './extensionDownloader.js';
+ import {formatError} from '../misc/errorUtils.js';
+ import {ExtensionState, ExtensionType} from '../misc/extensionUtils.js';
+@@ -526,6 +527,10 @@ export class ExtensionManager extends Signals.EventEmitter {
+         await this.loadExtension(newExtension);
+     }
+ 
++    isModeExtension(uuid) {
++        return this._getModeExtensions().indexOf(uuid) !== -1;
++    }
++
+     async _callExtensionInit(uuid) {
+         if (!this._extensionSupportsSessionMode(uuid))
+             return false;
+@@ -767,6 +772,10 @@ export class ExtensionManager extends Signals.EventEmitter {
+             let type = dir.has_prefix(perUserDir)
+                 ? ExtensionType.PER_USER
+                 : ExtensionType.SYSTEM;
++            if (Desktop.is('ubuntu') && this.isModeExtension(uuid) && type === ExtensionType.PER_USER) {
++                log(`Found user extension ${uuid}, but not loading from ${dir.get_path()} directory as part of session mode.`);
++                return;
++            }
+             try {
+                 extension = this.createExtensionObject(uuid, dir, type);
+             } catch (error) {

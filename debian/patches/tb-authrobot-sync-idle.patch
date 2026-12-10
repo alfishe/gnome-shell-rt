@@ -1,0 +1,67 @@
+From: Cyrus Lien <cyrus.lien@canonical.com>
+Date: Fri, 28 Aug 2026 12:00:00 +0000
+Subject: status/thunderbolt: Avoid re-dispatching async enrollment idle
+ callback
+
+The ordinary GLib idle callback must return a GSource continuation value
+synchronously. Using an async function makes it return a Promise while D-Bus
+enrollment is pending, which allows repeated dispatches of the same source.
+
+Keep the enrollment worker asynchronous, but invoke it from a synchronous
+one-shot callback. After successful enrollment, clear the in-progress state
+and schedule the next queued device through the normal queue entry point.
+
+Origin: other, compatibility adaptation of GNOME Shell 046cc0e647262332243f0b0001004cd6345cfba8
+Bug-Ubuntu: https://bugs.launchpad.net/ubuntu/+source/gnome-shell/+bug/2084015
+Forwarded: https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4390
+---
+ js/ui/status/thunderbolt.js | 19 +++++++++----------
+ 1 file changed, 9 insertions(+), 10 deletions(-)
+
+diff --git a/js/ui/status/thunderbolt.js b/js/ui/status/thunderbolt.js
+index 3831041..0465c6c 100644
+--- a/js/ui/status/thunderbolt.js
++++ b/js/ui/status/thunderbolt.js
+@@ -184,8 +184,10 @@ class AuthRobot extends Signals.EventEmitter {
+             return;
+ 
+         this._enrolling = true;
+-        GLib.idle_add(GLib.PRIORITY_DEFAULT,
+-            this._enrollDevicesIdle.bind(this));
++        GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
++            this._enrollDevicesIdle().catch(logError);
++            return GLib.SOURCE_REMOVE;
++        });
+     }
+ 
+     async _enrollDevicesIdle() {
+@@ -193,7 +195,7 @@ class AuthRobot extends Signals.EventEmitter {
+ 
+         let dev = devices.shift();
+         if (dev === undefined)
+-            return GLib.SOURCE_REMOVE;
++            return;
+ 
+         try {
+             await this._client.enrollDevice(dev.Uid, Policy.DEFAULT);
+@@ -202,16 +204,13 @@ class AuthRobot extends Signals.EventEmitter {
+              *  of this device and remove them (and their children and
+              *  their children and ....) from the device queue
+              */
+-            this._enrolling = this._devicesToEnroll.length > 0;
+-
+-            if (this._enrolling) {
+-                GLib.idle_add(GLib.PRIORITY_DEFAULT,
+-                    this._enrollDevicesIdle.bind(this));
+-            }
++            this._enrolling = false;
++            if (this._devicesToEnroll.length > 0)
++                this._enrollDevices();
+         } catch (error) {
+             this.emit('enroll-failed', null, error);
+         }
+-        return GLib.SOURCE_REMOVE;
++        return;
+     }
+ }
+ 

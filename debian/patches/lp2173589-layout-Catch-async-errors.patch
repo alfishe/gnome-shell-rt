@@ -1,0 +1,27 @@
+From: =?utf-8?q?Florian_M=C3=BCllner?= <fmuellner@gnome.org>
+Date: Thu, 12 Feb 2026 14:48:36 +0100
+Subject: layout: Catch async errors
+
+It is good practice to avoid "unhandled promise rejection" errors,
+even when a function is not expected to reject.
+
+Part-of: <https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4070>
+Origin: upstream, https://gitlab.gnome.org/GNOME/gnome-shell/-/commit/c89d2061b38aa69f3aaafeb594d598c07b14721b
+Bug-Ubuntu: https://bugs.launchpad.net/bugs/2173589
+---
+ js/ui/layout.js | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/js/ui/layout.js b/js/ui/layout.js
+index d97f204..b186d6d 100644
+--- a/js/ui/layout.js
++++ b/js/ui/layout.js
+@@ -605,7 +605,7 @@ export const LayoutManager = GObject.registerClass({
+         this._updateMonitors();
+         this._updateBoxes();
+         this._updateHotCorners();
+-        this._updateBackgrounds();
++        this._updateBackgrounds().catch(logError);
+         this._updateFullscreen();
+         this._updateVisibility();
+         this._queueUpdateRegions();

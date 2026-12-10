@@ -1,0 +1,21 @@
+From: =?utf-8?b?Ik1hcmNvIFRyZXZpc2FuIChUcmV2acOxbyki?= <mail@3v1n0.net>
+Date: Tue, 27 Feb 2024 23:34:13 +0100
+Subject: gdm/util: Catch errors on re-authentication
+
+---
+ js/gdm/util.js | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/js/gdm/util.js b/js/gdm/util.js
+index d9b9780..6348f7c 100644
+--- a/js/gdm/util.js
++++ b/js/gdm/util.js
+@@ -230,7 +230,7 @@ export class ShellUserVerifier extends Signals.EventEmitter {
+         // If possible, reauthenticate an already running session,
+         // so any session specific credentials get updated appropriately
+         if (userName)
+-            this._openReauthenticationChannel(userName);
++            this._openReauthenticationChannel(userName).catch(logError);
+         else
+             this._getUserVerifier();
+     }
