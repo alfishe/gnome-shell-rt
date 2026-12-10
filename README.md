@@ -1,3 +1,39 @@
+# gnome-shell-rt
+
+gnome-shell 46 for [mutter-rt](https://github.com/alfishe/mutter-rt)'s split
+session, where the GNOME UI runs in a process of its own and mutter-rt's core
+composites its frames with the applications' windows on a real-time thread.
+The UI's frame clock starts each frame as early as its longest recent frame
+needs, so every expensive UI frame adds latency to the frames after it; the
+changes here make the shell's frames cheaper and more even. The main user is
+[unreal-rdp](https://github.com/alfishe/unreal-rdp), an RDP server whose
+sessions run on mutter-rt.
+
+Base: Ubuntu 24.04's `46.0-0ubuntu6~24.04.18` (noble-updates) with Ubuntu's
+patches applied, the first commit of branch `realtime`; every later commit is
+a change of ours, so `git log` / `git format-patch` from that commit lists
+them. Every change has an environment switch for A/B runs (default on, `=0`
+for the stock behaviour).
+
+| Change | Switch | Effect (4K, 60 Hz, overview transitions) |
+|---|---|---|
+| St theme node transitions keep their nodes' painting: the next transition from or to the same theme node takes it instead of allocating two offscreens and painting again (the top bar and the Activities button at every opening and closing of the overview) | `MUTTER_RT_SHELL_TRANSITION_CACHE` | first frame of a transition p50 12.5 -> 10.8 ms, p90 15.8 -> 13.2 ms; UI frame start to shown p50 about -1.8 ms |
+
+`MUTTER_RT_SHELL_DEBUG=transitions` logs the transitions' render hits and
+misses; mutter-rt's shell-ui test (`tools/verification/shell-ui`) checks them
+when it runs this build as its UI (`UI_SHELL_BUILD=<build dir>` for
+`tools/verification/rt-test/run.sh`).
+
+Build as Ubuntu does (`debian/rules`), or as packages that replace the stock
+ones one for one: add a changelog entry with a `+rtN` version, empty
+`debian/patches/series` (the patches are already applied in this tree) and
+run `dpkg-buildpackage -b -uc -us`. mutter-rt's `libmutter-14-dev` of the
+installed mutter version is needed to build.
+
+The upstream README follows.
+
+---
+
 # GNOME Shell
 
 GNOME Shell provides core user interface functions for the GNOME desktop,

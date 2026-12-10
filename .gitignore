@@ -6,3 +6,5 @@ po/gnome-shell.pot
 .buildconfig
 .eslintcache
 .vscode
+/build/
+/scratch/
