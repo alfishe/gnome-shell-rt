@@ -1474,6 +1474,9 @@ st_theme_node_invalidate_resources_for_file (StThemeNode *node,
       changed = TRUE;
     }
 
+  if (changed)
+    st_theme_node_clear_transition_render (node);
+
   return changed;
 }
 

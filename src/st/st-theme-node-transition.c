@@ -20,8 +20,10 @@
  */
 
 #include <math.h>
+#include <string.h>
 
 #include "st-theme-node-transition.h"
+#include "st-theme-node-private.h"
 
 enum {
   COMPLETED,
@@ -242,18 +244,96 @@ st_theme_node_transition_get_paint_box (StThemeNodeTransition *transition,
   paint_box->y2 = MAX (old_node_box.y2, new_node_box.y2);
 }
 
+/* mutter-rt: a transition paints its old and new theme nodes into textures
+ * once, at its first frame (two offscreens allocated, cleared and painted,
+ * box shadows and backgrounds prerendered with cairo: about 1 ms for the top
+ * bar at 4K). Theme nodes are interned, and the painting depends only on the
+ * node, the allocation's size, the offscreen box and the scale, so the node
+ * keeps its last painting and the next transition from or to it (the top bar
+ * and the Activities button at every opening and closing of the overview)
+ * reuses it: no offscreen, no painting. MUTTER_RT_SHELL_TRANSITION_CACHE=0:
+ * painted every time. MUTTER_RT_SHELL_DEBUG=transitions logs the hits and
+ * misses. */
 static gboolean
-setup_framebuffers (StThemeNodeTransition *transition,
-                    const ClutterActorBox *allocation,
-                    float                  resource_scale)
+transition_cache_enabled (void)
+{
+  static int enabled = -1;
+
+  if (G_UNLIKELY (enabled < 0))
+    enabled = g_strcmp0 (g_getenv ("MUTTER_RT_SHELL_TRANSITION_CACHE"), "0") != 0;
+
+  return enabled;
+}
+
+static gboolean
+transition_debug (void)
+{
+  static int debug = -1;
+
+  if (G_UNLIKELY (debug < 0))
+    {
+      const char *v = g_getenv ("MUTTER_RT_SHELL_DEBUG");
+
+      debug = v && strstr (v, "transitions") != NULL;
+    }
+
+  return debug;
+}
+
+void
+st_theme_node_clear_transition_render (StThemeNode *node)
+{
+  g_clear_object (&node->transition_texture);
+  st_theme_node_paint_state_free (&node->transition_state);
+}
+
+static gboolean
+transition_render_matches (StThemeNode           *node,
+                           const ClutterActorBox *box,
+                           float                  width,
+                           float                  height,
+                           float                  resource_scale)
+{
+  return node->transition_texture != NULL &&
+         node->transition_width == width &&
+         node->transition_height == height &&
+         node->transition_scale == resource_scale &&
+         clutter_actor_box_equal (&node->transition_box, box);
+}
+
+/* @node painted into @texture (a new one, or the node's kept painting) */
+static gboolean
+render_node (StThemeNodeTransition *transition,
+             StThemeNode           *node,
+             StThemeNodePaintState *paint_state,
+             CoglTexture          **texture,
+             CoglFramebuffer      **offscreen,
+             const ClutterActorBox *allocation,
+             float                  resource_scale)
 {
   StThemeNodeTransitionPrivate *priv = transition->priv;
+  float alloc_width = allocation->x2 - allocation->x1;
+  float alloc_height = allocation->y2 - allocation->y1;
   CoglContext *ctx;
   guint width, height;
   GError *catch_error = NULL;
 
-  /* template material to avoid unnecessary shader compilation */
-  static CoglPipeline *material_template = NULL;
+  g_clear_object (offscreen);
+  g_clear_object (texture);
+
+  if (transition_cache_enabled () &&
+      transition_render_matches (node, &priv->offscreen_box,
+                                 alloc_width, alloc_height, resource_scale))
+    {
+      if (transition_debug ())
+        g_message ("mutter-rt: transition render hit %s", st_theme_node_get_element_id (node) ?: "");
+      *texture = g_object_ref (node->transition_texture);
+      st_theme_node_paint_state_copy (paint_state, &node->transition_state);
+      return TRUE;
+    }
+
+  if (transition_debug ())
+    g_message ("mutter-rt: transition render miss %s", st_theme_node_get_element_id (node) ?: "");
 
   ctx = clutter_backend_get_cogl_context (clutter_get_default_backend ());
   width  = ceilf ((priv->offscreen_box.x2 - priv->offscreen_box.x1) * resource_scale);
@@ -262,35 +342,57 @@ setup_framebuffers (StThemeNodeTransition *transition,
   g_return_val_if_fail (width  > 0, FALSE);
   g_return_val_if_fail (height > 0, FALSE);
 
-  g_clear_object (&priv->old_texture);
-  priv->old_texture = cogl_texture_2d_new_with_size (ctx, width, height);
-
-  g_clear_object (&priv->new_texture);
-  priv->new_texture = cogl_texture_2d_new_with_size (ctx, width, height);
-
-  if (priv->old_texture == NULL)
+  *texture = cogl_texture_2d_new_with_size (ctx, width, height);
+  if (*texture == NULL)
     return FALSE;
 
-  if (priv->new_texture == NULL)
-    return FALSE;
-
-  g_clear_object (&priv->old_offscreen);
-  priv->old_offscreen = COGL_FRAMEBUFFER (cogl_offscreen_new_with_texture (priv->old_texture));
-  if (!cogl_framebuffer_allocate (priv->old_offscreen, &catch_error))
+  *offscreen = COGL_FRAMEBUFFER (cogl_offscreen_new_with_texture (*texture));
+  if (!cogl_framebuffer_allocate (*offscreen, &catch_error))
     {
       g_error_free (catch_error);
-      g_clear_object (&priv->old_offscreen);
+      g_clear_object (offscreen);
       return FALSE;
     }
 
-  g_clear_object (&priv->new_offscreen);
-  priv->new_offscreen = COGL_FRAMEBUFFER (cogl_offscreen_new_with_texture (priv->new_texture));
-  if (!cogl_framebuffer_allocate (priv->new_offscreen, &catch_error))
+  cogl_framebuffer_clear4f (*offscreen, COGL_BUFFER_BIT_COLOR, 0, 0, 0, 0);
+  cogl_framebuffer_orthographic (*offscreen,
+                                 priv->offscreen_box.x1,
+                                 priv->offscreen_box.y1,
+                                 priv->offscreen_box.x2,
+                                 priv->offscreen_box.y2, 0.0, 1.0);
+  st_theme_node_paint (node, paint_state, *offscreen, allocation, 255, resource_scale);
+
+  if (transition_cache_enabled ())
     {
-      g_error_free (catch_error);
-      g_clear_object (&priv->new_offscreen);
-      return FALSE;
+      st_theme_node_clear_transition_render (node);
+      node->transition_texture = g_object_ref (*texture);
+      st_theme_node_paint_state_copy (&node->transition_state, paint_state);
+      node->transition_box = priv->offscreen_box;
+      node->transition_width = alloc_width;
+      node->transition_height = alloc_height;
+      node->transition_scale = resource_scale;
     }
+
+  return TRUE;
+}
+
+static gboolean
+setup_framebuffers (StThemeNodeTransition *transition,
+                    const ClutterActorBox *allocation,
+                    float                  resource_scale)
+{
+  StThemeNodeTransitionPrivate *priv = transition->priv;
+
+  /* template material to avoid unnecessary shader compilation */
+  static CoglPipeline *material_template = NULL;
+
+  if (!render_node (transition, priv->old_theme_node, &priv->old_paint_state,
+                    &priv->old_texture, &priv->old_offscreen, allocation, resource_scale))
+    return FALSE;
+
+  if (!render_node (transition, priv->new_theme_node, &priv->new_paint_state,
+                    &priv->new_texture, &priv->new_offscreen, allocation, resource_scale))
+    return FALSE;
 
   if (priv->material == NULL)
     {
@@ -318,27 +420,6 @@ setup_framebuffers (StThemeNodeTransition *transition,
 
   cogl_pipeline_set_layer_texture (priv->material, 0, priv->new_texture);
   cogl_pipeline_set_layer_texture (priv->material, 1, priv->old_texture);
-
-  cogl_framebuffer_clear4f (priv->old_offscreen, COGL_BUFFER_BIT_COLOR,
-                            0, 0, 0, 0);
-  cogl_framebuffer_orthographic (priv->old_offscreen,
-                                 priv->offscreen_box.x1,
-                                 priv->offscreen_box.y1,
-                                 priv->offscreen_box.x2,
-                                 priv->offscreen_box.y2, 0.0, 1.0);
-
-  st_theme_node_paint (priv->old_theme_node, &priv->old_paint_state,
-                       priv->old_offscreen, allocation, 255, resource_scale);
-
-  cogl_framebuffer_clear4f (priv->new_offscreen, COGL_BUFFER_BIT_COLOR,
-                            0, 0, 0, 0);
-  cogl_framebuffer_orthographic (priv->new_offscreen,
-                                 priv->offscreen_box.x1,
-                                 priv->offscreen_box.y1,
-                                 priv->offscreen_box.x2,
-                                 priv->offscreen_box.y2, 0.0, 1.0);
-  st_theme_node_paint (priv->new_theme_node, &priv->new_paint_state,
-                       priv->new_offscreen, allocation, 255, resource_scale);
 
   return TRUE;
 }

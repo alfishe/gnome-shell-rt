@@ -48,6 +48,7 @@ st_theme_node_init (StThemeNode *node)
   node->transition_duration = -1;
 
   st_theme_node_paint_state_init (&node->cached_state);
+  st_theme_node_paint_state_init (&node->transition_state);
 }
 
 static void
@@ -105,6 +106,7 @@ st_theme_node_dispose (GObject *gobject)
     }
 
   st_theme_node_paint_state_free (&node->cached_state);
+  st_theme_node_clear_transition_render (node);
 
   maybe_free_properties (node);
   g_clear_object (&node->theme);

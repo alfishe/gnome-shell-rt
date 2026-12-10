@@ -117,7 +117,18 @@ struct _StThemeNode {
   StThemeNodePaintState cached_state;
 
   int cached_scale_factor;
+
+  /* mutter-rt: this node painted for a theme node transition (the last
+   * size), reused by the next transition from or to this node */
+  CoglTexture *transition_texture;
+  StThemeNodePaintState transition_state;
+  ClutterActorBox transition_box;
+  float transition_width;
+  float transition_height;
+  float transition_scale;
 };
+
+void st_theme_node_clear_transition_render (StThemeNode *node);
 
 void _st_theme_node_ensure_background (StThemeNode *node);
 void _st_theme_node_ensure_geometry (StThemeNode *node);
