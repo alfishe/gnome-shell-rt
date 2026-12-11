@@ -42,6 +42,7 @@
 #include "st-theme-context.h"
 #include "st-theme-node-transition.h"
 #include "st-theme-node-private.h"
+#include "st-theme-private.h"
 #include "st-drawing-area.h"
 
 #include "st-widget-accessible.h"
@@ -1063,6 +1064,80 @@ st_widget_class_init (StWidgetClass *klass)
                   G_TYPE_NONE, 0);
 }
 
+/*
+ * gnome-shell-rt: a pseudo class or class that no selector can tell on this
+ * widget (_st_theme_name_may_match) changes no style: the widget and its
+ * descendants keep theirs, without being recomputed (the overview's
+ * closing restyled the dock's 165 widgets for a pseudo class only the top
+ * bar's selectors use, in the main loop before the closing's first frame).
+ * MUTTER_RT_SHELL_RESTYLE_SKIP=0: every change restyles (A/B).
+ * MUTTER_RT_SHELL_DEBUG=restyle: logs each change and whether it restyled.
+ */
+static gboolean
+restyle_skip_enabled (void)
+{
+  static int enabled = -1;
+
+  if (G_UNLIKELY (enabled < 0))
+    enabled = g_strcmp0 (g_getenv ("MUTTER_RT_SHELL_RESTYLE_SKIP"), "0") != 0;
+
+  return enabled;
+}
+
+static gboolean
+restyle_debug (void)
+{
+  static int debug = -1;
+
+  if (G_UNLIKELY (debug < 0))
+    {
+      const char *v = g_getenv ("MUTTER_RT_SHELL_DEBUG");
+
+      debug = v && strstr (v, "restyle") != NULL;
+    }
+
+  return debug;
+}
+
+/* whether adding or removing @name (a pseudo class when @pseudo, else a
+ * class) on @widget can change a style */
+static gboolean
+style_change_matters (StWidget   *widget,
+                      gboolean    pseudo,
+                      const char *name)
+{
+  StWidgetPrivate *priv = st_widget_get_instance_private (widget);
+  ClutterActor *actor = CLUTTER_ACTOR (widget);
+  ClutterActor *stage;
+  StTheme *theme;
+  g_autofree char *pseudo_classes = NULL;
+  gboolean matters;
+
+  if (!restyle_skip_enabled ())
+    return TRUE;
+
+  stage = clutter_actor_get_stage (actor);
+  if (!stage)
+    return TRUE;
+
+  theme = st_theme_context_get_theme (st_theme_context_get_for_stage (CLUTTER_STAGE (stage)));
+  if (!theme)
+    return TRUE;
+
+  /* the pseudo classes as st_widget_get_theme_node gives them */
+  pseudo_classes = g_strconcat (priv->pseudo_class ? priv->pseudo_class : "", " ",
+                                clutter_actor_get_text_direction (actor) ==
+                                CLUTTER_TEXT_DIRECTION_RTL ? "rtl" : "ltr", NULL);
+  matters = _st_theme_name_may_match (theme, pseudo, name, G_OBJECT_TYPE (widget),
+                                      clutter_actor_get_name (actor),
+                                      priv->style_class, pseudo_classes);
+  if (restyle_debug ())
+    g_message ("mutter-rt: restyle %s %s%s %s", matters ? "yes" : "skip",
+               pseudo ? ":" : ".", name, clutter_actor_get_name (actor) ?: G_OBJECT_TYPE_NAME (widget));
+
+  return matters;
+}
+
 static const gchar *
 find_class_name (const gchar *class_list,
                  const gchar *class_name)
@@ -1205,7 +1280,8 @@ st_widget_add_style_class_name (StWidget    *actor,
 
   if (add_class_name (&priv->style_class, style_class))
     {
-      st_widget_style_changed (actor);
+      if (style_change_matters (actor, FALSE, style_class))
+        st_widget_style_changed (actor);
       g_object_notify_by_pspec (G_OBJECT (actor), props[PROP_STYLE_CLASS]);
     }
 }
@@ -1232,7 +1308,8 @@ st_widget_remove_style_class_name (StWidget    *actor,
 
   if (remove_class_name (&priv->style_class, style_class))
     {
-      st_widget_style_changed (actor);
+      if (style_change_matters (actor, FALSE, style_class))
+        st_widget_style_changed (actor);
       g_object_notify_by_pspec (G_OBJECT (actor), props[PROP_STYLE_CLASS]);
     }
 }
@@ -1374,7 +1451,8 @@ st_widget_add_style_pseudo_class (StWidget    *actor,
 
   if (add_class_name (&priv->pseudo_class, pseudo_class))
     {
-      st_widget_style_changed (actor);
+      if (style_change_matters (actor, TRUE, pseudo_class))
+        st_widget_style_changed (actor);
       g_object_notify_by_pspec (G_OBJECT (actor), props[PROP_PSEUDO_CLASS]);
     }
 }
@@ -1400,7 +1478,8 @@ st_widget_remove_style_pseudo_class (StWidget    *actor,
 
   if (remove_class_name (&priv->pseudo_class, pseudo_class))
     {
-      st_widget_style_changed (actor);
+      if (style_change_matters (actor, TRUE, pseudo_class))
+        st_widget_style_changed (actor);
       g_object_notify_by_pspec (G_OBJECT (actor), props[PROP_PSEUDO_CLASS]);
     }
 }

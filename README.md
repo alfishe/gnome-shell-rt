@@ -18,9 +18,11 @@ for the stock behaviour).
 | Change | Switch | Effect (4K, 60 Hz, overview transitions) |
 |---|---|---|
 | St theme node transitions keep their nodes' painting: the next transition from or to the same theme node takes it instead of allocating two offscreens and painting again (the top bar and the Activities button at every opening and closing of the overview) | `MUTTER_RT_SHELL_TRANSITION_CACHE` | first frame of a transition p50 12.5 -> 10.8 ms, p90 15.8 -> 13.2 ms; UI frame start to shown p50 about -1.8 ms |
+| A pseudo class or class that no selector can tell on a widget restyles nothing: adding or removing it no longer recomputes the style of the widget and all its descendants (the Ubuntu dock's container losing `:overview` at every closing of the overview, which the theme selects on the top bar only: 165 widgets restyled for nothing in the main loop before the closing's first frame) | `MUTTER_RT_SHELL_RESTYLE_SKIP` | `Main.overview.hide()` p50 9.9 -> 6.1 ms, p90 16.1 -> 11.3 ms; the closing's first interval shown twice 20 -> 7 in 30 closings (real pipeline, Ubuntu session) |
 
 `MUTTER_RT_SHELL_DEBUG=transitions` logs the transitions' render hits and
-misses; mutter-rt's shell-ui test (`tools/verification/shell-ui`) checks them
+misses, `MUTTER_RT_SHELL_DEBUG=restyle` each pseudo class and class change
+and whether it restyled; mutter-rt's shell-ui test (`tools/verification/shell-ui`) checks them
 when it runs this build as its UI (`UI_SHELL_BUILD=<build dir>` for
 `tools/verification/rt-test/run.sh`).
 

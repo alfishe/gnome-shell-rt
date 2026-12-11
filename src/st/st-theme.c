@@ -70,6 +70,13 @@ struct _StTheme
   GHashTable *files_by_stylesheet;
 
   CRCascade *cascade;
+
+  /* gnome-shell-rt: the compound selectors that name each pseudo class and
+   * class (_st_theme_name_may_match); NULL until needed, dropped when the
+   * stylesheets change */
+  GHashTable *pseudo_class_sels;
+  GHashTable *class_sels;
+  gboolean sels_incomplete;
 };
 
 enum
@@ -236,12 +243,21 @@ parse_stylesheet_nofail (GFile *file)
 }
 
 static void
+drop_selector_index (StTheme *theme)
+{
+  g_clear_pointer (&theme->pseudo_class_sels, g_hash_table_destroy);
+  g_clear_pointer (&theme->class_sels, g_hash_table_destroy);
+}
+
+static void
 insert_stylesheet (StTheme      *theme,
                    GFile        *file,
                    CRStyleSheet *stylesheet)
 {
   if (stylesheet == NULL)
     return;
+
+  drop_selector_index (theme);
 
   g_object_ref (file);
   cr_stylesheet_ref (stylesheet);
@@ -303,6 +319,7 @@ st_theme_unload_stylesheet (StTheme    *theme,
     return;
 
   theme->custom_stylesheets = g_slist_remove (theme->custom_stylesheets, stylesheet);
+  drop_selector_index (theme);
 
   g_signal_emit (theme, signals[STYLESHEETS_CHANGED], 0);
 
@@ -378,6 +395,7 @@ st_theme_finalize (GObject * object)
 
   g_hash_table_destroy (theme->stylesheets_by_file);
   g_hash_table_destroy (theme->files_by_stylesheet);
+  drop_selector_index (theme);
 
   g_clear_object (&theme->application_stylesheet);
   g_clear_object (&theme->theme_stylesheet);
@@ -1042,6 +1060,244 @@ _st_theme_get_matched_properties (StTheme        *theme,
   g_ptr_array_sort (props, compare_declarations);
 
   return props;
+}
+
+/*
+ * gnome-shell-rt: whether adding or removing a pseudo class or class @name
+ * on a widget can change any style. Whether a compound selector (a simple
+ * selector: element type, id, classes, pseudo classes) matches a node
+ * depends on that node's own attributes only, wherever the compound stands
+ * in a selector; so toggling @name changes a match only through a compound
+ * that names @name and matches the widget with or without it. When no such
+ * compound exists, every selector matches every node as before, the
+ * widget's and its descendants' styles included, and they need not be
+ * recomputed (a pseudo class nothing selects, or one selected only on
+ * other elements: the dock's container losing :overview, which the theme
+ * selects on #panel only, restyled its 165 widgets for nothing, 3-5 ms).
+ *
+ * The compounds that name each pseudo class and class are indexed once per
+ * set of stylesheets; with an @import not parsed yet the answer is TRUE.
+ */
+static void
+index_compound (StTheme     *theme,
+                CRSimpleSel *sel)
+{
+  CRAdditionalSel *add;
+
+  for (add = sel->add_sel; add; add = add->next)
+    {
+      GHashTable *index = NULL;
+      CRString *name = NULL;
+      GPtrArray *sels;
+
+      if (add->type == PSEUDO_CLASS_ADD_SELECTOR && add->content.pseudo &&
+          add->content.pseudo->name)
+        {
+          index = theme->pseudo_class_sels;
+          name = add->content.pseudo->name;
+        }
+      else if (add->type == CLASS_ADD_SELECTOR)
+        {
+          index = theme->class_sels;
+          name = add->content.class_name;
+        }
+
+      if (!index || !name || !name->stryng || !name->stryng->str)
+        continue;
+
+      sels = g_hash_table_lookup (index, name->stryng->str);
+      if (!sels)
+        {
+          sels = g_ptr_array_new ();
+          g_hash_table_insert (index, g_strdup (name->stryng->str), sels);
+        }
+      if (sels->len == 0 || g_ptr_array_index (sels, sels->len - 1) != sel)
+        g_ptr_array_add (sels, sel);
+    }
+}
+
+static void
+index_stylesheet (StTheme      *theme,
+                  CRStyleSheet *sheet)
+{
+  CRStatement *stmt;
+
+  for (stmt = sheet->statements; stmt; stmt = stmt->next)
+    {
+      if (stmt->type == RULESET_STMT && stmt->kind.ruleset)
+        {
+          CRSelector *sel;
+
+          for (sel = stmt->kind.ruleset->sel_list; sel; sel = sel->next)
+            {
+              CRSimpleSel *simple;
+
+              for (simple = sel->simple_sel; simple; simple = simple->next)
+                index_compound (theme, simple);
+            }
+        }
+      else if (stmt->type == AT_IMPORT_RULE_STMT && stmt->kind.import_rule)
+        {
+          CRStyleSheet *imported = stmt->kind.import_rule->sheet;
+
+          if (imported == NULL)
+            theme->sels_incomplete = TRUE;
+          else if (imported != (CRStyleSheet *) -1)
+            index_stylesheet (theme, imported);
+        }
+    }
+}
+
+static void
+ensure_selector_index (StTheme *theme)
+{
+  enum CRStyleOrigin origin;
+  GSList *iter;
+
+  if (theme->pseudo_class_sels)
+    return;
+
+  theme->pseudo_class_sels = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                                    (GDestroyNotify) g_ptr_array_unref);
+  theme->class_sels = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                             (GDestroyNotify) g_ptr_array_unref);
+  theme->sels_incomplete = FALSE;
+
+  for (origin = ORIGIN_UA; origin < NB_ORIGINS; origin++)
+    {
+      CRStyleSheet *sheet = cr_cascade_get_sheet (theme->cascade, origin);
+
+      if (sheet)
+        index_stylesheet (theme, sheet);
+    }
+
+  for (iter = theme->custom_stylesheets; iter; iter = iter->next)
+    index_stylesheet (theme, iter->data);
+}
+
+/* @name in the space separated @list */
+static gboolean
+name_in_list (const char *list,
+              const char *name,
+              size_t      len)
+{
+  const char *p = list;
+
+  while (p && *p)
+    {
+      const char *end;
+
+      while (*p == ' ')
+        p++;
+      end = strchr (p, ' ');
+      if (!end)
+        end = p + strlen (p);
+      if ((size_t) (end - p) == len && memcmp (p, name, len) == 0)
+        return TRUE;
+      p = end;
+    }
+
+  return FALSE;
+}
+
+/* whether @sel matches an element of @type, @id, @classes and
+ * @pseudo_classes whatever its @skip (a pseudo class when @skip_pseudo,
+ * else a class): the rules of sel_matches_style_real for one compound */
+static gboolean
+compound_may_match (CRSimpleSel *sel,
+                    GType        type,
+                    const char  *id,
+                    const char  *classes,
+                    const char  *pseudo_classes,
+                    gboolean     skip_pseudo,
+                    const char  *skip)
+{
+  CRAdditionalSel *add;
+
+  if (sel->type_mask & TYPE_SELECTOR)
+    {
+      if (!(sel->name && sel->name->stryng && sel->name->stryng->str &&
+            element_name_matches_type (sel->name->stryng->str, type)) &&
+          !(sel->type_mask & UNIVERSAL_SELECTOR))
+        return FALSE;
+    }
+  else if (!(sel->type_mask & UNIVERSAL_SELECTOR) && !sel->add_sel)
+    {
+      return FALSE;
+    }
+
+  for (add = sel->add_sel; add; add = add->next)
+    {
+      CRString *name;
+
+      switch (add->type)
+        {
+        case NO_ADD_SELECTOR:
+        case ATTRIBUTE_ADD_SELECTOR:
+          return FALSE;
+        case CLASS_ADD_SELECTOR:
+          name = add->content.class_name;
+          if (!name || !name->stryng || !name->stryng->str)
+            return FALSE;
+          if (!skip_pseudo && strcmp (name->stryng->str, skip) == 0)
+            break;
+          if (!name_in_list (classes, name->stryng->str, name->stryng->len))
+            return FALSE;
+          break;
+        case ID_ADD_SELECTOR:
+          name = add->content.id_name;
+          if (!id || !name || !name->stryng || !name->stryng->str ||
+              strqcmp (id, name->stryng->str, name->stryng->len))
+            return FALSE;
+          break;
+        case PSEUDO_CLASS_ADD_SELECTOR:
+          name = add->content.pseudo ? add->content.pseudo->name : NULL;
+          if (!name || !name->stryng || !name->stryng->str)
+            return FALSE;
+          if (skip_pseudo && strcmp (name->stryng->str, skip) == 0)
+            break;
+          if (!name_in_list (pseudo_classes, name->stryng->str, name->stryng->len))
+            return FALSE;
+          break;
+        default:
+          /* unknown: assume it may match */
+          break;
+        }
+    }
+
+  return TRUE;
+}
+
+gboolean
+_st_theme_name_may_match (StTheme    *theme,
+                          gboolean    pseudo,
+                          const char *name,
+                          GType       type,
+                          const char *id,
+                          const char *classes,
+                          const char *pseudo_classes)
+{
+  GPtrArray *sels;
+  guint i;
+
+  g_return_val_if_fail (ST_IS_THEME (theme), TRUE);
+
+  ensure_selector_index (theme);
+  if (theme->sels_incomplete)
+    return TRUE;
+
+  sels = g_hash_table_lookup (pseudo ? theme->pseudo_class_sels : theme->class_sels, name);
+  if (!sels)
+    return FALSE;
+
+  for (i = 0; i < sels->len; i++)
+    {
+      if (compound_may_match (g_ptr_array_index (sels, i), type, id, classes,
+                              pseudo_classes, pseudo, name))
+        return TRUE;
+    }
+
+  return FALSE;
 }
 
 /* Resolve an url from an url() reference in a stylesheet into a GFile,

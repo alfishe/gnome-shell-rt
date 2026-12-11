@@ -30,6 +30,14 @@ GPtrArray *_st_theme_get_matched_properties (StTheme       *theme,
                                              StThemeNode   *node);
 
 /* Resolve an URL from the stylesheet to a file */
+gboolean _st_theme_name_may_match (StTheme    *theme,
+                                   gboolean    pseudo,
+                                   const char *name,
+                                   GType       type,
+                                   const char *id,
+                                   const char *classes,
+                                   const char *pseudo_classes);
+
 GFile *_st_theme_resolve_url (StTheme      *theme,
                               CRStyleSheet *base_stylesheet,
                               const char   *url);
