@@ -20,6 +20,11 @@ const DASH_ITEM_LABEL_SHOW_TIME = 150;
 const DASH_ITEM_LABEL_HIDE_TIME = 100;
 const DASH_ITEM_HOVER_TIMEOUT = 300;
 
+// mutter-rt: a hidden label is not eased out again; every dash item hides its
+// label at each closing of the overview ('hiding'), in the main loop before
+// the closing's first frame. MUTTER_RT_SHELL_LABEL_SKIP=0 eases as stock.
+const LABEL_SKIP = GLib.getenv('MUTTER_RT_SHELL_LABEL_SKIP') !== '0';
+
 export const DashIcon = GObject.registerClass(
 class DashIcon extends AppDisplay.AppIcon {
     _init(app) {
@@ -138,6 +143,9 @@ class DashItemContainer extends St.Widget {
     }
 
     hideLabel() {
+        // hidden only by an ease's end, so a hidden label has none running
+        if (LABEL_SKIP && !this.label.visible)
+            return;
         this.label.ease({
             opacity: 0,
             duration: DASH_ITEM_LABEL_HIDE_TIME,
