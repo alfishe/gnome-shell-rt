@@ -38,6 +38,11 @@ gboolean _st_theme_name_may_match (StTheme    *theme,
                                    const char *classes,
                                    const char *pseudo_classes);
 
+gboolean _st_theme_descendant_may_change (StTheme     *theme,
+                                          gboolean     pseudo,
+                                          const char  *name,
+                                          StThemeNode *node);
+
 GFile *_st_theme_resolve_url (StTheme      *theme,
                               CRStyleSheet *base_stylesheet,
                               const char   *url);

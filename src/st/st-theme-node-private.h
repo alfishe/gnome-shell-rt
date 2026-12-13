@@ -132,6 +132,8 @@ void st_theme_node_clear_transition_render (StThemeNode *node);
 
 void _st_theme_node_ensure_background (StThemeNode *node);
 void _st_theme_node_ensure_geometry (StThemeNode *node);
+gboolean _st_theme_node_adopt_properties (StThemeNode *node,
+                                          StThemeNode *from);
 void _st_theme_node_apply_margins (StThemeNode *node,
                                    ClutterActor *actor);
 

@@ -491,6 +491,59 @@ ensure_properties (StThemeNode *node)
     }
 }
 
+/* NULL and an empty list are the same */
+static gboolean
+same_names (GStrv a,
+            GStrv b)
+{
+  if (!a || !*a || !b || !*b)
+    return (!a || !*a) && (!b || !*b);
+
+  return g_strv_equal ((const char * const *) a, (const char * const *) b);
+}
+
+/*
+ * gnome-shell-rt: gives @node the matched properties of @from, an element
+ * with the same type, id, classes, pseudo classes and theme whose
+ * ancestors changed in a way no selector matching it can tell
+ * (_st_theme_descendant_may_change), instead of matching every selector
+ * again. Only without inline styles (those are parsed per node). FALSE when
+ * nothing was taken.
+ */
+gboolean
+_st_theme_node_adopt_properties (StThemeNode *node,
+                                 StThemeNode *from)
+{
+  if (node->properties_computed || !from->properties_computed ||
+      node->theme != from->theme || !node->theme ||
+      node->element_type != from->element_type ||
+      g_strcmp0 (node->element_id, from->element_id) != 0 ||
+      !same_names (node->element_classes, from->element_classes) ||
+      !same_names (node->pseudo_classes, from->pseudo_classes) ||
+      (node->inline_style && *node->inline_style) ||
+      (from->inline_style && *from->inline_style))
+    return FALSE;
+
+  node->properties_computed = TRUE;
+  if (from->n_properties > 0)
+    {
+      node->n_properties = from->n_properties;
+      node->properties = g_memdup2 (from->properties, sizeof (CRDeclaration *) * from->n_properties);
+    }
+
+  if (!node->stylesheets_changed_id)
+    {
+      node->stylesheets_changed_id =
+        g_signal_connect_object (node->theme,
+                                 "custom-stylesheets-changed",
+                                 G_CALLBACK (maybe_free_properties),
+                                 G_OBJECT (node),
+                                 G_CONNECT_SWAPPED);
+    }
+
+  return TRUE;
+}
+
 typedef enum {
   VALUE_FOUND,
   VALUE_NOT_FOUND,

@@ -19,11 +19,12 @@ no side effect; none has a switch.
 |---|---|
 | St theme node transitions keep their nodes' painting: the next transition from or to the same theme node takes it instead of allocating two offscreens and painting again (the top bar and the Activities button at every opening and closing of the overview) | first frame of a transition p50 12.5 -> 10.8 ms, p90 15.8 -> 13.2 ms; UI frame start to shown p50 about -1.8 ms |
 | A pseudo class or class that no selector can tell on a widget restyles nothing: adding or removing it no longer recomputes the style of the widget and all its descendants (the Ubuntu dock's container losing `:overview` at every closing of the overview, which the theme selects on the top bar only: 165 widgets restyled for nothing in the main loop before the closing's first frame) | `Main.overview.hide()` p50 9.9 -> 6.1 ms, p90 16.1 -> 11.3 ms; the closing's first interval shown twice 20 -> 7 in 30 closings (real pipeline, Ubuntu session) |
+| A pseudo class or class added to or removed from a widget restyles its subtree, but descendants that no selector naming it can select keep their matched properties instead of matching every selector again (St keeps a node once matched, so this is the first time a subtree enters a state: the Ubuntu dock's container gaining and losing `.overview`, which the theme selects on the dock's background only, matched its 165 widgets again at the first opening and closing of a session) | first opening: `Main.overview.show()` p50 83 -> 50 ms; a late frame at the end of the first closing (23-33 ms) in 5 -> 0 of 8 sessions; 600 widgets restyled cold 179 -> 14 ms |
 | A dash item's hidden label is not eased out again: at every closing of the overview every item of the dash (and of the Ubuntu dock's dash) hid its label, about 15 eases in the main loop before the closing's first frame | `Main.overview.hide()` p50 5.6 -> 3.4 ms, p90 10.9 -> 6.5 ms; the closing's first interval shown twice 13 -> 8 in 30 closings (real pipeline, with the restyle skip on) |
 
 `MUTTER_RT_SHELL_DEBUG=transitions` logs the transitions' render hits and
-misses, `MUTTER_RT_SHELL_DEBUG=restyle` each pseudo class and class change
-and whether it restyled; mutter-rt's shell-ui test (`tools/verification/shell-ui`) checks them
+misses, `MUTTER_RT_SHELL_DEBUG=restyle` each pseudo class and class change,
+whether it restyled and which descendants took their matched properties; mutter-rt's shell-ui test (`tools/verification/shell-ui`) checks them
 when it runs this build as its UI (`UI_SHELL_BUILD=<build dir>` for
 `tools/verification/rt-test/run.sh`).
 

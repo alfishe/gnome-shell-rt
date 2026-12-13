@@ -76,6 +76,11 @@ struct _StTheme
    * stylesheets change */
   GHashTable *pseudo_class_sels;
   GHashTable *class_sels;
+  /* the last compounds (what the selector selects) of the selectors that
+   * name each pseudo class and class in an earlier compound
+   * (_st_theme_descendant_may_change) */
+  GHashTable *pseudo_class_subjects;
+  GHashTable *class_subjects;
   gboolean sels_incomplete;
 };
 
@@ -247,6 +252,8 @@ drop_selector_index (StTheme *theme)
 {
   g_clear_pointer (&theme->pseudo_class_sels, g_hash_table_destroy);
   g_clear_pointer (&theme->class_sels, g_hash_table_destroy);
+  g_clear_pointer (&theme->pseudo_class_subjects, g_hash_table_destroy);
+  g_clear_pointer (&theme->class_subjects, g_hash_table_destroy);
 }
 
 static void
@@ -1080,7 +1087,8 @@ _st_theme_get_matched_properties (StTheme        *theme,
  */
 static void
 index_compound (StTheme     *theme,
-                CRSimpleSel *sel)
+                CRSimpleSel *sel,
+                CRSimpleSel *subject)
 {
   CRAdditionalSel *add;
 
@@ -1089,12 +1097,14 @@ index_compound (StTheme     *theme,
       GHashTable *index = NULL;
       CRString *name = NULL;
       GPtrArray *sels;
+      gboolean pseudo = FALSE;
 
       if (add->type == PSEUDO_CLASS_ADD_SELECTOR && add->content.pseudo &&
           add->content.pseudo->name)
         {
           index = theme->pseudo_class_sels;
           name = add->content.pseudo->name;
+          pseudo = TRUE;
         }
       else if (add->type == CLASS_ADD_SELECTOR)
         {
@@ -1113,6 +1123,22 @@ index_compound (StTheme     *theme,
         }
       if (sels->len == 0 || g_ptr_array_index (sels, sels->len - 1) != sel)
         g_ptr_array_add (sels, sel);
+
+      /* named before the last compound: what the selector selects is below
+       * the element that has the name */
+      if (sel != subject)
+        {
+          GHashTable *subjects = pseudo ? theme->pseudo_class_subjects : theme->class_subjects;
+
+          sels = g_hash_table_lookup (subjects, name->stryng->str);
+          if (!sels)
+            {
+              sels = g_ptr_array_new ();
+              g_hash_table_insert (subjects, g_strdup (name->stryng->str), sels);
+            }
+          if (sels->len == 0 || g_ptr_array_index (sels, sels->len - 1) != subject)
+            g_ptr_array_add (sels, subject);
+        }
     }
 }
 
@@ -1130,10 +1156,12 @@ index_stylesheet (StTheme      *theme,
 
           for (sel = stmt->kind.ruleset->sel_list; sel; sel = sel->next)
             {
-              CRSimpleSel *simple;
+              CRSimpleSel *simple, *subject = sel->simple_sel;
 
+              while (subject && subject->next)
+                subject = subject->next;
               for (simple = sel->simple_sel; simple; simple = simple->next)
-                index_compound (theme, simple);
+                index_compound (theme, simple, subject);
             }
         }
       else if (stmt->type == AT_IMPORT_RULE_STMT && stmt->kind.import_rule)
@@ -1161,6 +1189,10 @@ ensure_selector_index (StTheme *theme)
                                                     (GDestroyNotify) g_ptr_array_unref);
   theme->class_sels = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
                                              (GDestroyNotify) g_ptr_array_unref);
+  theme->pseudo_class_subjects = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                                        (GDestroyNotify) g_ptr_array_unref);
+  theme->class_subjects = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                                 (GDestroyNotify) g_ptr_array_unref);
   theme->sels_incomplete = FALSE;
 
   for (origin = ORIGIN_UA; origin < NB_ORIGINS; origin++)
@@ -1294,6 +1326,57 @@ _st_theme_name_may_match (StTheme    *theme,
     {
       if (compound_may_match (g_ptr_array_index (sels, i), type, id, classes,
                               pseudo_classes, pseudo, name))
+        return TRUE;
+    }
+
+  return FALSE;
+}
+
+/*
+ * gnome-shell-rt: whether a pseudo class or class @name added to or removed
+ * from an ancestor of @node can change which selectors match @node. Only a
+ * selector that names @name can change its match, and for one that names it
+ * in an earlier compound only when its last compound may match @node (by
+ * @node's own type, id, classes and pseudo classes, which the change on the
+ * ancestor leaves as they were). A selector that names @name in its last
+ * compound only selects the element that has the name, not @node. When
+ * nothing can change, @node's matched properties are those it had before
+ * (st_widget's restyle of a subtree copies them instead of matching all
+ * selectors again).
+ */
+gboolean
+_st_theme_descendant_may_change (StTheme     *theme,
+                                 gboolean     pseudo,
+                                 const char  *name,
+                                 StThemeNode *node)
+{
+  g_autofree char *classes = NULL;
+  g_autofree char *pseudo_classes = NULL;
+  GStrv strv;
+  GPtrArray *sels;
+  guint i;
+
+  g_return_val_if_fail (ST_IS_THEME (theme), TRUE);
+
+  ensure_selector_index (theme);
+  if (theme->sels_incomplete)
+    return TRUE;
+
+  sels = g_hash_table_lookup (pseudo ? theme->pseudo_class_subjects : theme->class_subjects, name);
+  if (!sels)
+    return FALSE;
+
+  strv = st_theme_node_get_element_classes (node);
+  classes = strv ? g_strjoinv (" ", strv) : NULL;
+  strv = st_theme_node_get_pseudo_classes (node);
+  pseudo_classes = strv ? g_strjoinv (" ", strv) : NULL;
+
+  for (i = 0; i < sels->len; i++)
+    {
+      /* no name skipped: @node's own names are as they were */
+      if (compound_may_match (g_ptr_array_index (sels, i), st_theme_node_get_element_type (node),
+                              st_theme_node_get_element_id (node), classes, pseudo_classes,
+                              FALSE, ""))
         return TRUE;
     }
 

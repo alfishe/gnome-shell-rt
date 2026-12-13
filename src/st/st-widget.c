@@ -134,8 +134,20 @@ static guint signals[LAST_SIGNAL] = { 0, };
 G_DEFINE_TYPE_WITH_PRIVATE (StWidget, st_widget, CLUTTER_TYPE_ACTOR);
 #define ST_WIDGET_PRIVATE(w) ((StWidgetPrivate *)st_widget_get_instance_private (w))
 
-static void st_widget_recompute_style (StWidget    *widget,
-                                       StThemeNode *old_theme_node);
+/* gnome-shell-rt: a pseudo class or class added to or removed from @widget,
+ * whose subtree is being restyled for it */
+typedef struct
+{
+  StWidget *widget;
+  gboolean pseudo;
+  const char *name;
+} RestyleCause;
+
+static void st_widget_recompute_style (StWidget           *widget,
+                                       StThemeNode        *old_theme_node,
+                                       const RestyleCause *cause);
+static void style_changed_for (StWidget           *widget,
+                               const RestyleCause *cause);
 static gboolean st_widget_real_navigate_focus (StWidget         *widget,
                                                ClutterActor     *from,
                                                StDirectionType   direction);
@@ -502,7 +514,8 @@ st_widget_unmap (ClutterActor *actor)
 }
 
 static void
-notify_children_of_style_change (ClutterActor *self)
+notify_children_for (ClutterActor       *self,
+                     const RestyleCause *cause)
 {
   ClutterActorIter iter;
   ClutterActor *actor;
@@ -511,10 +524,16 @@ notify_children_of_style_change (ClutterActor *self)
   while (clutter_actor_iter_next (&iter, &actor))
     {
       if (ST_IS_WIDGET (actor))
-        st_widget_style_changed (ST_WIDGET (actor));
+        style_changed_for (ST_WIDGET (actor), cause);
       else
-        notify_children_of_style_change (actor);
+        notify_children_for (actor, cause);
     }
+}
+
+static void
+notify_children_of_style_change (ClutterActor *self)
+{
+  notify_children_for (self, NULL);
 }
 
 static void
@@ -525,6 +544,13 @@ st_widget_real_style_changed (StWidget *self)
 
 void
 st_widget_style_changed (StWidget *widget)
+{
+  style_changed_for (widget, NULL);
+}
+
+static void
+style_changed_for (StWidget           *widget,
+                   const RestyleCause *cause)
 {
   StWidgetPrivate *priv = st_widget_get_instance_private (widget);
   StThemeNode *old_theme_node = NULL;
@@ -538,12 +564,12 @@ st_widget_style_changed (StWidget *widget)
 
   /* update the style only if we are mapped */
   if (clutter_actor_is_mapped (CLUTTER_ACTOR (widget)))
-    st_widget_recompute_style (widget, old_theme_node);
+    st_widget_recompute_style (widget, old_theme_node, cause);
 
   /* Descend through all children. If the actor is not mapped,
    * children will clear their theme node without recomputing style.
    */
-  notify_children_of_style_change (CLUTTER_ACTOR (widget));
+  notify_children_for (CLUTTER_ACTOR (widget), cause);
 
   if (old_theme_node)
     g_object_unref (old_theme_node);
@@ -1123,6 +1149,19 @@ style_change_matters (StWidget   *widget,
   return matters;
 }
 
+/* restyles @widget and its subtree for @name (a pseudo class when @pseudo,
+ * else a class) added or removed; descendants that no selector naming
+ * @name can select keep their matched properties */
+static void
+restyle_for_name (StWidget   *widget,
+                  gboolean    pseudo,
+                  const char *name)
+{
+  RestyleCause cause = { widget, pseudo, name };
+
+  style_changed_for (widget, &cause);
+}
+
 static const gchar *
 find_class_name (const gchar *class_list,
                  const gchar *class_name)
@@ -1266,7 +1305,7 @@ st_widget_add_style_class_name (StWidget    *actor,
   if (add_class_name (&priv->style_class, style_class))
     {
       if (style_change_matters (actor, FALSE, style_class))
-        st_widget_style_changed (actor);
+        restyle_for_name (actor, FALSE, style_class);
       g_object_notify_by_pspec (G_OBJECT (actor), props[PROP_STYLE_CLASS]);
     }
 }
@@ -1294,7 +1333,7 @@ st_widget_remove_style_class_name (StWidget    *actor,
   if (remove_class_name (&priv->style_class, style_class))
     {
       if (style_change_matters (actor, FALSE, style_class))
-        st_widget_style_changed (actor);
+        restyle_for_name (actor, FALSE, style_class);
       g_object_notify_by_pspec (G_OBJECT (actor), props[PROP_STYLE_CLASS]);
     }
 }
@@ -1437,7 +1476,7 @@ st_widget_add_style_pseudo_class (StWidget    *actor,
   if (add_class_name (&priv->pseudo_class, pseudo_class))
     {
       if (style_change_matters (actor, TRUE, pseudo_class))
-        st_widget_style_changed (actor);
+        restyle_for_name (actor, TRUE, pseudo_class);
       g_object_notify_by_pspec (G_OBJECT (actor), props[PROP_PSEUDO_CLASS]);
     }
 }
@@ -1464,7 +1503,7 @@ st_widget_remove_style_pseudo_class (StWidget    *actor,
   if (remove_class_name (&priv->pseudo_class, pseudo_class))
     {
       if (style_change_matters (actor, TRUE, pseudo_class))
-        st_widget_style_changed (actor);
+        restyle_for_name (actor, TRUE, pseudo_class);
       g_object_notify_by_pspec (G_OBJECT (actor), props[PROP_PSEUDO_CLASS]);
     }
 }
@@ -1755,8 +1794,9 @@ on_transition_completed (StThemeNodeTransition *transition,
 }
 
 static void
-st_widget_recompute_style (StWidget    *widget,
-                           StThemeNode *old_theme_node)
+st_widget_recompute_style (StWidget           *widget,
+                           StThemeNode        *old_theme_node,
+                           const RestyleCause *cause)
 {
   StWidgetPrivate *priv = st_widget_get_instance_private (widget);
   StThemeNode *new_theme_node = st_widget_get_theme_node (widget);
@@ -1769,6 +1809,20 @@ st_widget_recompute_style (StWidget    *widget,
     {
       priv->is_style_dirty = FALSE;
       return;
+    }
+
+  /* gnome-shell-rt: below the widget whose name changed, a node no selector
+   * naming it can select matches what it matched before: the new node (a
+   * new parent chain) takes the old one's matched properties */
+  if (cause && widget != cause->widget && old_theme_node &&
+      !_st_theme_descendant_may_change (st_theme_node_get_theme (new_theme_node),
+                                        cause->pseudo, cause->name, new_theme_node))
+    {
+      gboolean adopted = _st_theme_node_adopt_properties (new_theme_node, old_theme_node);
+
+      if (restyle_debug ())
+        g_message ("mutter-rt: restyle %s %s below %s%s", adopted ? "copied" : "matched",
+                   G_OBJECT_TYPE_NAME (widget), cause->pseudo ? ":" : ".", cause->name);
     }
 
   _st_theme_node_apply_margins (new_theme_node, CLUTTER_ACTOR (widget));
@@ -1853,7 +1907,7 @@ st_widget_ensure_style (StWidget *widget)
 
   if (priv->is_style_dirty)
     {
-      st_widget_recompute_style (widget, NULL);
+      st_widget_recompute_style (widget, NULL, NULL);
       notify_children_of_style_change (CLUTTER_ACTOR (widget));
     }
 }
