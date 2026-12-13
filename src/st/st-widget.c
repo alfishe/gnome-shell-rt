@@ -1070,20 +1070,8 @@ st_widget_class_init (StWidgetClass *klass)
  * descendants keep theirs, without being recomputed (the overview's
  * closing restyled the dock's 165 widgets for a pseudo class only the top
  * bar's selectors use, in the main loop before the closing's first frame).
- * MUTTER_RT_SHELL_RESTYLE_SKIP=0: every change restyles (A/B).
  * MUTTER_RT_SHELL_DEBUG=restyle: logs each change and whether it restyled.
  */
-static gboolean
-restyle_skip_enabled (void)
-{
-  static int enabled = -1;
-
-  if (G_UNLIKELY (enabled < 0))
-    enabled = g_strcmp0 (g_getenv ("MUTTER_RT_SHELL_RESTYLE_SKIP"), "0") != 0;
-
-  return enabled;
-}
-
 static gboolean
 restyle_debug (void)
 {
@@ -1112,9 +1100,6 @@ style_change_matters (StWidget   *widget,
   StTheme *theme;
   g_autofree char *pseudo_classes = NULL;
   gboolean matters;
-
-  if (!restyle_skip_enabled ())
-    return TRUE;
 
   stage = clutter_actor_get_stage (actor);
   if (!stage)

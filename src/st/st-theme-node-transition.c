@@ -251,20 +251,8 @@ st_theme_node_transition_get_paint_box (StThemeNodeTransition *transition,
  * node, the allocation's size, the offscreen box and the scale, so the node
  * keeps its last painting and the next transition from or to it (the top bar
  * and the Activities button at every opening and closing of the overview)
- * reuses it: no offscreen, no painting. MUTTER_RT_SHELL_TRANSITION_CACHE=0:
- * painted every time. MUTTER_RT_SHELL_DEBUG=transitions logs the hits and
- * misses. */
-static gboolean
-transition_cache_enabled (void)
-{
-  static int enabled = -1;
-
-  if (G_UNLIKELY (enabled < 0))
-    enabled = g_strcmp0 (g_getenv ("MUTTER_RT_SHELL_TRANSITION_CACHE"), "0") != 0;
-
-  return enabled;
-}
-
+ * reuses it: no offscreen, no painting. MUTTER_RT_SHELL_DEBUG=transitions
+ * logs the hits and misses. */
 static gboolean
 transition_debug (void)
 {
@@ -321,8 +309,7 @@ render_node (StThemeNodeTransition *transition,
   g_clear_object (offscreen);
   g_clear_object (texture);
 
-  if (transition_cache_enabled () &&
-      transition_render_matches (node, &priv->offscreen_box,
+  if (transition_render_matches (node, &priv->offscreen_box,
                                  alloc_width, alloc_height, resource_scale))
     {
       if (transition_debug ())
@@ -362,16 +349,13 @@ render_node (StThemeNodeTransition *transition,
                                  priv->offscreen_box.y2, 0.0, 1.0);
   st_theme_node_paint (node, paint_state, *offscreen, allocation, 255, resource_scale);
 
-  if (transition_cache_enabled ())
-    {
-      st_theme_node_clear_transition_render (node);
-      node->transition_texture = g_object_ref (*texture);
-      st_theme_node_paint_state_copy (&node->transition_state, paint_state);
-      node->transition_box = priv->offscreen_box;
-      node->transition_width = alloc_width;
-      node->transition_height = alloc_height;
-      node->transition_scale = resource_scale;
-    }
+  st_theme_node_clear_transition_render (node);
+  node->transition_texture = g_object_ref (*texture);
+  st_theme_node_paint_state_copy (&node->transition_state, paint_state);
+  node->transition_box = priv->offscreen_box;
+  node->transition_width = alloc_width;
+  node->transition_height = alloc_height;
+  node->transition_scale = resource_scale;
 
   return TRUE;
 }
