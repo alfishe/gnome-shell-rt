@@ -572,16 +572,19 @@ export const WorkspaceLayout = GObject.registerClass({
         return this._layoutStrategy.computeWindowSlots(this._layout, availArea);
     }
 
+    // gnome-shell-rt: the size only, read without a copy of the work area
+    // (a boxed copy on each preferred size query, every frame of an
+    // overview transition)
     _getAdjustedWorkarea(container) {
-        const workarea = this._workarea.copy();
+        let {width, height} = this._workarea;
 
         if (container instanceof St.Widget) {
             const themeNode = container.get_theme_node();
-            workarea.width -= themeNode.get_horizontal_padding();
-            workarea.height -= themeNode.get_vertical_padding();
+            width -= themeNode.get_horizontal_padding();
+            height -= themeNode.get_vertical_padding();
         }
 
-        return workarea;
+        return {width, height};
     }
 
     _syncWorkareaTracking() {
@@ -770,7 +773,8 @@ export const WorkspaceLayout = GObject.registerClass({
             }
         }
 
-        this._lastBox = containerBox.copy();
+        // gnome-shell-rt: the allocation getter returns a copy already
+        this._lastBox = containerBox;
     }
 
     _syncOverlay(preview) {
