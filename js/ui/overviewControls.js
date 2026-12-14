@@ -76,9 +76,17 @@ class ControlsManagerLayout extends Clutter.LayoutManager {
         this._workAreaBox.set_size(workArea.width, workArea.height);
     }
 
+    // gnome-shell-rt: each state's box is filled in place (every case sets
+    // origin and size), not copied from the box on each allocation (every
+    // frame of an overview transition); the boxes only go to allocate(),
+    // interpolate() and callers that copy them
     _computeWorkspacesBoxForState(state, box, searchHeight, dashHeight, thumbnailsHeight) {
-        const workspaceBox = box.copy();
-        const [width, height] = workspaceBox.get_size();
+        let workspaceBox = this._cachedWorkspaceBoxes.get(state);
+        if (!workspaceBox) {
+            workspaceBox = new Clutter.ActorBox();
+            this._cachedWorkspaceBoxes.set(state, workspaceBox);
+        }
+        const [width, height] = box.get_size();
         const {y1: startY} = this._workAreaBox;
         const {expandFraction} = this._workspacesThumbnails;
 
@@ -212,10 +220,8 @@ class ControlsManagerLayout extends Clutter.LayoutManager {
         const transitionParams = this._stateAdjustment.getStateTransitionParams();
 
         // Update cached boxes
-        for (const state of Object.values(ControlsState)) {
-            this._cachedWorkspaceBoxes.set(
-                state, this._computeWorkspacesBoxForState(state, ...params));
-        }
+        for (const state of Object.values(ControlsState))
+            this._computeWorkspacesBoxForState(state, ...params);
 
         let workspacesBox;
         if (!transitionParams.transitioning) {

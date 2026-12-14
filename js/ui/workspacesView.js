@@ -661,14 +661,23 @@ class SecondaryMonitorDisplay extends St.Widget {
             height * this._thumbnails.maxThumbnailScale);
     }
 
+    // gnome-shell-rt: the hidden state's box is the content box itself and
+    // the others are filled in place, no copy on each allocation (every
+    // frame of an overview transition); the boxes only go to allocate() and
+    // interpolate()
     _getWorkspacesBoxForState(state, box, padding, thumbnailsHeight, spacing) {
         const {ControlsState} = OverviewControls;
-        const workspaceBox = box.copy();
-        const [width, height] = workspaceBox.get_size();
+        if (state === ControlsState.HIDDEN)
+            return box;
+        this._stateBoxes ??= new Map();
+        let workspaceBox = this._stateBoxes.get(state);
+        if (!workspaceBox) {
+            workspaceBox = new Clutter.ActorBox();
+            this._stateBoxes.set(state, workspaceBox);
+        }
+        const [width, height] = box.get_size();
 
         switch (state) {
-        case ControlsState.HIDDEN:
-            break;
         case ControlsState.WINDOW_PICKER:
             workspaceBox.set_origin(0, padding + thumbnailsHeight + spacing);
             workspaceBox.set_size(
