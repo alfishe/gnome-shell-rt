@@ -2595,6 +2595,54 @@ st_theme_node_needs_new_box_shadow_for_size (StThemeNodePaintState *state,
   return FALSE;
 }
 
+/* gnome-shell-rt: a widget's style can change to another node that paints
+ * the same: at every opening and closing of the overview the top bar's
+ * `:overview` gives the panel's buttons new nodes (a new parent chain) with
+ * the same background, borders and shadow. St keeps the widget's paint
+ * state then (st_widget_style_changed: no next state, no transition), but
+ * the state belonged to the old node, and painting with the new one made it
+ * all again: the quick settings button's background (round corners,
+ * prerendered through cairo) in the first frame of every transition. So the
+ * new node takes the state when the two paint alike:
+ * st_theme_node_paint_equal(), and the background image's presence,
+ * position, size and repeat, which it does not compare (an image one node
+ * has and the other not counts as equal there). A file the state's
+ * textures came from changing still invalidates it (the widget's
+ * st_theme_node_paint_state_invalidate_for_file). MUTTER_RT_SHELL_DEBUG=
+ * paint-states logs each state kept and each made. */
+static gboolean
+paint_state_debug (void)
+{
+  static int debug = -1;
+
+  if (G_UNLIKELY (debug < 0))
+    {
+      const char *v = g_getenv ("MUTTER_RT_SHELL_DEBUG");
+
+      debug = v && strstr (v, "paint-states") != NULL;
+    }
+
+  return debug;
+}
+
+static gboolean
+paint_state_reusable (StThemeNode *node,
+                      StThemeNode *other)
+{
+  if (!st_theme_node_paint_equal (node, other))
+    return FALSE;
+
+  /* both backgrounds computed by st_theme_node_paint_equal() */
+  return (node->background_image == NULL) == (other->background_image == NULL) &&
+         node->background_position_set == other->background_position_set &&
+         node->background_position_x == other->background_position_x &&
+         node->background_position_y == other->background_position_y &&
+         node->background_size == other->background_size &&
+         node->background_size_w == other->background_size_w &&
+         node->background_size_h == other->background_size_h &&
+         node->background_repeat == other->background_repeat;
+}
+
 void
 st_theme_node_paint (StThemeNode           *node,
                      StThemeNodePaintState *state,
@@ -2616,6 +2664,28 @@ st_theme_node_paint (StThemeNode           *node,
   if (width <= 0 || height <= 0 || resource_scale <= 0.0f)
     return;
 
+  /* gnome-shell-rt: the state made for a node that paints alike goes to
+   * this one (see paint_state_reusable) */
+  if (state->node != NULL && state->node != node &&
+      paint_state_reusable (state->node, node))
+    {
+      if (paint_state_debug ())
+        {
+          g_autofree char *desc = st_theme_node_to_string (node);
+
+          g_message ("mutter-rt: paint state kept %s", desc);
+        }
+      /* what a node's first rendering computes: its shadow's minimum size,
+       * from the borders, radii and shadow the two nodes share */
+      if (!node->rendered_once)
+        {
+          node->box_shadow_min_width = state->node->box_shadow_min_width;
+          node->box_shadow_min_height = state->node->box_shadow_min_height;
+          node->rendered_once = state->node->rendered_once;
+        }
+      st_theme_node_paint_state_set_node (state, node);
+    }
+
   /* Check whether we need to recreate the textures of the paint
    * state, either because :
    *  1) the theme node associated to the paint state has changed
@@ -2634,7 +2704,15 @@ st_theme_node_paint (StThemeNode           *node,
           fabsf (resource_scale - state->resource_scale) < FLT_EPSILON)
         st_theme_node_paint_state_copy (state, &node->cached_state);
       else
-        st_theme_node_render_resources (state, node, width, height, resource_scale);
+        {
+          if (paint_state_debug ())
+            {
+              g_autofree char *desc = st_theme_node_to_string (node);
+
+              g_message ("mutter-rt: paint state rendered %s", desc);
+            }
+          st_theme_node_render_resources (state, node, width, height, resource_scale);
+        }
 
       node->rendered_once = TRUE;
     }
